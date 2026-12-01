@@ -163,9 +163,9 @@ def test_full_deposit_and_duplicates(env):
     assert env.gateway.captures[0][2] == env.gateway.captures[1][2]
     assert [capture[3] for capture in env.gateway.captures] == [1, 2]
     assert env.client.post(base + "/shots/1").status_code == 200
-    assert len(env.gateway.captures) == 2
+    assert len(env.gateway.captures) == 3
     assert env.client.post(base + "/analysis").status_code == 200
-    assert env.analyzer.calls == 1
+    assert env.analyzer.calls == 2
     assert env.client.post(base + "/deposit/complete", json={"confirmed": True}).status_code == 409
     for _ in range(2):
         response = env.client.post(base + "/deposit/open")

@@ -109,7 +109,7 @@ class DeviceCommand(Base):
     status: Mapped[str] = mapped_column(default="sent")
     error_code: Mapped[str | None]
     __table_args__ = (
-        UniqueConstraint("registration_id", "shot_order"),
+        Index("ix_device_commands_registration_shot", "registration_id", "shot_order"),
         CheckConstraint("status IN ('sent','succeeded','failed','unknown')", name="command_status"),
         CheckConstraint("(action = 'capture' AND shot_order IN (1,2) AND shot_order IS NOT NULL AND storage_assignment_id IS NULL) OR (action IN ('open','pickup_open') AND shot_order IS NULL AND storage_assignment_id IS NOT NULL)", name="command_target"),
     )

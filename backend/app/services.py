@@ -67,12 +67,12 @@ def capture(session: Session, registration_id: UUID, shot: int, gateway: DeviceG
     if shot not in (1, 2):
         raise BusinessError("INVALID_SHOT_ORDER", 422)
     require_operational(session, registration(session, registration_id).kiosk_id)
-    existing = session.scalar(select(ItemImage).where(ItemImage.registration_id == registration_id, ItemImage.shot_order == shot))
-    if existing:
-        return existing
-    reg = claim(session, registration_id, ("draft",), "capturing")
+    # The existing frontend sends the same POST for a deliberate retake. Claim before
+    # reading the current photo so an in-flight capture/analysis/open cannot be replaced.
+    reg = claim(session, registration_id, ("draft", "ready"), "capturing")
     current = images(session, registration_id)
-    if len(current) != shot - 1:
+    existing = next((image for image in current if image.shot_order == shot), None)
+    if existing is None and len(current) != shot - 1:
         session.rollback()
         raise BusinessError("SHOT_OUT_OF_ORDER")
     # Send the value we persisted, not a reloaded one. Commands must stay timezone-aware
@@ -95,11 +95,20 @@ def capture(session: Session, registration_id: UUID, shot: int, gateway: DeviceG
         reg.status = "blocked"
         session.commit()
         raise
-    value = ItemImage(registration_id=registration_id, capture_command_id=command.command_id,
-                      shot_order=shot, object_key=key, byte_size=len(jpeg), received_at=received)
+    # Keep the previous image usable until the new object is fully stored. Each command
+    # has its own key, so the next preview URL cannot reuse the browser's old image cache.
+    value = existing if existing is not None else ItemImage(registration_id=registration_id, shot_order=shot)
+    value.capture_command_id = command.command_id
+    value.object_key = key
+    value.byte_size = len(jpeg)
+    value.received_at = received
     session.add(value)
     command.status = "succeeded"
     reg.status = "draft"
+    reg.analysis_status = "pending"
+    reg.analysis_input_image_ids = None
+    reg.analysis_features = None
+    reg.analysis_progress = None
     session.commit()
     return value
 

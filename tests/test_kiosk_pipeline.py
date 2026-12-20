@@ -116,25 +116,82 @@ def test_user_registers_an_item_and_the_locker_opens(kiosk):
         assert session.scalars(select(FoundItem)).one().status == "stored"
 
 
-def test_repeated_screen_taps_do_not_move_hardware_twice(kiosk):
-    """사용자가 버튼을 두 번 누르거나 화면을 새로 고쳐도 사진과 개방은 한 번씩만 일어난다."""
+@pytest.fixture
+def two_shots(kiosk):
+    client = kiosk.client
+    created = client.post(api(), json={"kiosk_id": kiosk.kiosk_id})
+    assert created.status_code == 201, created.text
+    registration_id = created.json()["id"]
+    for shot in (1, 2):
+        response = client.post(f"{api(registration_id)}/shots/{shot}")
+        assert response.status_code == 200, response.text
+    return registration_id
+
+
+@pytest.mark.parametrize("shot", [1, 2])
+def test_retake_replaces_only_selected_photo_and_requires_reanalysis(kiosk, two_shots, shot):
+    """재촬영은 같은 사진 ID에 새 객체를 연결하고 이전 분석을 무효화한다."""
+    from app.models import DeviceCommand, ItemImage, Registration
+
+    client = kiosk.client
+    base = api(two_shots)
+    analyzed = client.post(f"{base}/analysis")
+    assert analyzed.status_code == 200, analyzed.text
+    assert analyzed.json()["status"] == "ready"
+    assert kiosk.analyzer.calls == 1
+    with kiosk.Session(kiosk.engine) as session:
+        before = {row.shot_order: row.object_key for row in session.scalars(select(ItemImage))}
+    assert set(before) == {1, 2}
+    assert set(kiosk.store.objects) == set(before.values())
+
+    retaken = client.post(f"{base}/shots/{shot}")
+    assert retaken.status_code == 200, retaken.text
+    view = retaken.json()
+    assert view["images"] == analyzed.json()["images"]
+    assert view["status"] == "draft"
+    assert view["analysis_status"] == "pending"
+
+    # 이전 객체도 저장소에 남지만 등록과 미리보기는 선택된 번호의 새 객체를 사용한다.
+    (new_key,) = set(kiosk.store.objects) - set(before.values())
+    assert len(kiosk.store.objects) == 3
+    expected = {**before, shot: new_key}
+    with kiosk.Session(kiosk.engine) as session:
+        images = list(session.scalars(select(ItemImage).order_by(ItemImage.shot_order)))
+        assert [row.object_key for row in images] == [expected[1], expected[2]]
+        captures = session.scalars(select(DeviceCommand).where(DeviceCommand.action == "capture")).all()
+        assert sorted(command.shot_order for command in captures) == [1, shot, 2]
+        registration = session.get(Registration, UUID(two_shots))
+        assert registration.analysis_input_image_ids is None
+        assert registration.analysis_features is None
+        assert registration.analysis_progress is None
+    preview = client.get(f"{base}/shots/{shot}/preview")
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["url"] == kiosk.store.preview(new_key)
+    blocked = client.post(f"{base}/deposit/open")
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "INVALID_REGISTRATION_STATE"
+
+    reanalyzed = client.post(f"{base}/analysis")
+    assert reanalyzed.status_code == 200, reanalyzed.text
+    assert reanalyzed.json()["status"] == "ready"
+    assert kiosk.analyzer.calls == 2
+    assert kiosk.analyzer.last_photos == tuple(kiosk.store.objects[expected[n]] for n in (1, 2))
+
+
+def test_repeated_analysis_and_open_do_not_repeat_work(kiosk, two_shots):
+    """사진이 바뀌지 않으면 분석 결과를 재사용하고 같은 개방 명령을 한 번만 실행한다."""
     from app.models import DeviceCommand
 
     client = kiosk.client
-    registration_id = client.post(api(), json={"kiosk_id": kiosk.kiosk_id}).json()["id"]
-    base = api(registration_id)
-    for shot in (1, 2):
-        client.post(f"{base}/shots/{shot}")
-    client.post(f"{base}/analysis")
-
-    # 같은 촬영을 다시 눌러도 저장된 사진이 그대로 돌아온다
-    again = client.post(f"{base}/shots/1")
-    assert again.status_code == 200
-    assert len(kiosk.store.objects) == 2
-    assert client.post(f"{base}/analysis").json()["status"] == "ready"
+    base = api(two_shots)
+    for _ in range(2):
+        analyzed = client.post(f"{base}/analysis")
+        assert analyzed.status_code == 200, analyzed.text
+        assert analyzed.json()["status"] == "ready"
     assert kiosk.analyzer.calls == 1
 
     first_open = client.post(f"{base}/deposit/open")
+    assert first_open.status_code == 200, first_open.text
     number = first_open.json()["locker_number"]
     second_open = client.post(f"{base}/deposit/open")
     assert second_open.status_code == 200

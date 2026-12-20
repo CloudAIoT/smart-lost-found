@@ -390,6 +390,36 @@ def test_analyzer_recursion_error_is_not_reported_as_an_invalid_result(env):
     assert env.gateway.opens == []
 
 
+@pytest.mark.parametrize("failure", ["storage", "device"])
+def test_failed_retake_keeps_last_successful_photo(env, failure):
+    """분석 전 확인 화면에서 재촬영에 실패해도 마지막으로 저장한 사진을 유지한다."""
+    value = start(env)
+    photos(env, value)
+    base = f"/api/registrations/{value}"
+    original_keys = set(env.store.objects)
+    retaken = env.client.post(base + "/shots/2")
+    assert retaken.status_code == 200, retaken.text
+    assert retaken.json()["status"] == "draft"
+    (latest_key,) = set(env.store.objects) - original_keys
+    latest_command = env.gateway.captures[-1][1]
+
+    if failure == "storage":
+        env.store.fail = True
+    else:
+        env.gateway.error = IntegrationError("DEVICE_UNREACHABLE", uncertain=True)
+    failed = env.client.post(base + "/shots/2")
+    assert failed.status_code == 502
+    current = env.client.get(base).json()
+    assert current["status"] == "blocked"
+    assert current["images"] == retaken.json()["images"]
+    with Session(env.engine) as session:
+        photo = session.scalars(select(ItemImage).where(ItemImage.shot_order == 2)).one()
+        assert photo.object_key == latest_key
+        assert photo.capture_command_id == latest_command
+    assert env.client.post(base + "/shots/2").status_code == 409
+    assert len(env.gateway.captures) == 4
+
+
 @pytest.mark.parametrize("failure", ["storage", "invalid_jpeg", "device"])
 def test_second_photo_failure_never_becomes_ready(env, failure):
     value = start(env)

@@ -1331,9 +1331,8 @@ function KioskView({ kiosks, kiosksError, kiosksLoading, categories, categoriesE
     });
 
   // [POST /api/registrations/{id}/shots/{1|2}] 촬영
-  // 카메라 오류도 기존 등록은 유지한다. 오류 안내 뒤 같은 등록의 촬영을 다시 시도할 수 있다.
-  // 참고: 현재 백엔드는 같은 사진 번호의 재요청에 기존 저장 결과를 반환하므로(docs/api.md),
-  // 재촬영이 실제로 새 사진을 저장하려면 백엔드의 재촬영 지원이 먼저 필요하다.
+  // draft·ready에서 같은 번호로 다시 요청하면 재촬영한다. 성공하면 해당 미리보기만 갱신한다.
+  // 응답 유실 시 POST를 자동 재전송하면 새 촬영 명령이 실행될 수 있다.
   const capture = (order) =>
     run(
       `${order}차 촬영 중입니다. 물건을 움직이지 마세요...`,

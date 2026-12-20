@@ -174,15 +174,17 @@ class MemoryStore:
 
 
 class StubAnalyzer:
-    """AI 대역. 외부 응답 계약이 정해지지 않아 입력 이미지 ID만 그대로 확인한다."""
+    """분석 횟수와 마지막으로 전달받은 사진 두 장을 기록하는 AI 대역."""
 
     def __init__(self):
         self.calls = 0
+        self.last_photos = ()
 
     def analyze(self, registration_id, images):
         from app.integrations import AnalysisResult
 
         self.calls += 1
+        self.last_photos = tuple(value.jpeg for value in images)
         for value in images:
             assert value.jpeg, "분석기에 빈 이미지가 전달되었다"
         return AnalysisResult(image_ids=tuple(value.image_id for value in images),
